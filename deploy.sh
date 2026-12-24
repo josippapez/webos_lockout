@@ -24,22 +24,22 @@ require_tv() {
 
 # Someone may have edited a list on the TV. Find the shipped version that is
 # closest to it, and put the edits on top of the new one.
-merge_list() { # <list> <copy from the TV>; the result replaces the copy
-  local list=$1 theirs=$2 best='' least='' commit lines base
-  base="$(dirname "$theirs")/base"
-  cmp -s "$HERE/$list" "$theirs" && return
+merge_list() { # <list> <folder>: from <folder>/old and this repo to <folder>/new
+  local list=$1 old="$2/old/$1" new="$2/new/$1" base="$2/base" best='' least='' commit lines
+  cp "$HERE/$list" "$new"
+  if [ ! -s "$old" ] || cmp -s "$new" "$old"; then return; fi
   for commit in $(git -C "$HERE" log --format=%H -- "$list" 2>/dev/null); do
     git -C "$HERE" show "$commit:$list" > "$base" 2>/dev/null || continue
-    if cmp -s "$base" "$theirs"; then cp "$HERE/$list" "$theirs"; return; fi # never edited
-    lines=$(diff -U0 "$base" "$theirs" | grep -c '^[-+][^-+]' || true)
+    if cmp -s "$base" "$old"; then return; fi # never edited
+    lines=$(diff -U0 "$base" "$old" | grep -c '^[-+][^-+]' || true)
     if [ -z "$best" ] || [ "$lines" -lt "$least" ]; then best=$commit; least=$lines; fi
   done
   if [ -z "$best" ]; then
     echo "    $list on the TV is not one we shipped: replaced, yours is kept as $list.old"
-    cp "$theirs" "$theirs.old"; cp "$HERE/$list" "$theirs"; return
+    cp "$old" "$new.old"; return
   fi
   git -C "$HERE" show "$best:$list" > "$base"
-  git merge-file -q --union "$theirs" "$base" "$HERE/$list"
+  git merge-file -q -p --union "$old" "$base" "$HERE/$list" > "$new"
   echo "    $list: kept your changes ($least changed lines)"
 }
 
@@ -50,23 +50,18 @@ cmd_install() {
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
   echo "==> installing version $(cat "$HERE/VERSION") to $TV:$REMOTE"
-  sshtv "mkdir -p $REMOTE; cd $REMOTE; tar cf - *.txt 2>/dev/null; true" > "$tmp/tv.tar"
   mkdir "$tmp/old" "$tmp/new"
-  tar xf "$tmp/tv.tar" -C "$tmp/old" 2>/dev/null || true
+  # Only what is in the lists comes from the TV, never file names or links.
   for list in "${LISTS[@]}"; do
-    if [ -f "$tmp/old/$list" ]; then
-      merge_list "$list" "$tmp/old/$list"
-      cp "$tmp/old/$list" "$tmp/new/$list"
-      if [ -f "$tmp/old/$list.old" ]; then cp "$tmp/old/$list.old" "$tmp/new/"; fi
-    else
-      cp "$HERE/$list" "$tmp/new/$list"
-    fi
+    sshtv "f=$REMOTE/$list; if [ -f \$f ] && [ ! -L \$f ]; then cat \$f; fi" > "$tmp/old/$list"
+    merge_list "$list" "$tmp"
   done
   for list in "${SCRIPTS[@]}"; do cp "$HERE/tv/$list" "$tmp/new/"; done
   cp "$HERE/VERSION" "$HERE/settings.conf" "$tmp/new/"
   # Beside the old files first, then moved: the old script may still be running,
   # and a broken upload must not become the boot script.
   COPYFILE_DISABLE=1 tar cf - -C "$tmp/new" . | sshtv "set -e
+    mkdir -p $REMOTE
     rm -rf $REMOTE/new; mkdir $REMOTE/new; cd $REMOTE/new; tar xf - 2>/dev/null
     for f in ${LISTS[*]} ${SCRIPTS[*]} VERSION settings.conf; do [ -s \$f ]; done
     sh -n lockout.sh; sh -n undo.sh; sh -n verify.sh

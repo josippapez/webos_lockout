@@ -23,7 +23,6 @@ DIR=/var/lib/webosbrew/lg-lockout
 SETTINGS=$DIR/settings.conf
 LOG=$DIR/lockout.log
 HOSTS=/etc/hosts
-HOSTS_BUILD=/tmp/lg-lockout-hosts
 MARKER='# --- lg-lockout ---'
 CHAIN=LG_LOCKOUT
 STUB=$DIR/stub-noop
@@ -32,13 +31,30 @@ JAILS=/var/palm/jail
 BUS_SERVICES=/usr/share/luna-service2/services.d
 OPTION_PREFS=/var/luna/preferences/option
 MFI_FLAG=/tmp/mfi_key_requested
-ANSWER=/tmp/lg-lockout.answer
 REPO=josippapez/webos_lockout
 LGWS=lewisdoesstuff/lifesgoodwithoutspying
 LGWS_HOOK=/var/lib/webosbrew/init.d/50-lifesgoodwithoutspying
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Whether this is a real folder of root's that nobody else can write to.
+only_root_writes() {
+  [ -d "$1" ] && [ ! -L "$1" ] &&
+    [ "$(ls -ldn "$1" | awk '{ print substr($1, 6, 1) substr($1, 9, 1) $3 }')" = "--0" ]
+}
+
+# Everything this script leaves for later runs until the next restart. Not in
+# /tmp: any app can put a link there under a name we are about to write to.
+private_folder() {
+  RUN=/run/lg-lockout
+  if ! only_root_writes /run || { ! mkdir -m 700 $RUN 2>/dev/null && ! only_root_writes $RUN; }; then
+    RUN=$DIR/run
+    mkdir -m 700 "$RUN" 2>/dev/null || only_root_writes "$RUN" || { log "ERROR: no folder that only root can write to"; exit 1; }
+  fi
+  HOSTS_BUILD=$RUN/lg-lockout-hosts
+  ANSWER=$RUN/lg-lockout.answer
+}
 
 on() { # <setting> <value when it is not in the file>
   value=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p" "$SETTINGS" 2>/dev/null | tail -n 1)
@@ -111,6 +127,7 @@ build_hosts() { # <file to write> <hosts file to start from> <list> ...
     list == "wildcard-bases.txt" { for (i = 1; i <= n; i++) block(prefix[i] "." $0) }
     END { print total + 0 }
   ' "$@"
+  chmod 644 "$out" # every program reads the list
 }
 
 # The weekly names were picked for the settings of that time. After a change
@@ -132,14 +149,22 @@ stage_hosts() {
 
   if grep -qF "$MARKER" "$HOSTS"; then
     # Ours is in place already. Write the new list into it, unless Glasshouse
-    # or LGWS put its own on top, which has a copy of ours.
+    # or LGWS put its own on top, which has a copy of ours. The list of an older
+    # version is in /tmp: ours goes on top of it.
+    in_place=
     case $(hosts_top) in
+      */lg-lockout/lg-lockout-hosts | */lg-lockout/run/lg-lockout-hosts) in_place=1 ;;
       */lg-lockout-hosts) ;;
-      *) log "hosts: already applied; another tool's list is on top, so changes count from the next start"; return ;;
+      *)
+        log "hosts: already applied; another tool's list is on top, so changes count from the next start"
+        [ -s "$HOSTS_BUILD" ] || awk -v marker="$MARKER" '$0 == marker { on = 1 } on { print }' "$HOSTS" > "$HOSTS_BUILD"
+        return ;;
     esac
     awk -v marker="$MARKER" '$0 == marker { exit } { print }' "$HOSTS" > "$HOSTS_BUILD.base"
     count=$(build_hosts "$HOSTS_BUILD.new" "$HOSTS_BUILD.base" "$@")
-    if [ "${count:-0}" -gt 0 ]; then cat "$HOSTS_BUILD.new" > "$HOSTS"; log "hosts: list replaced, $count domains blocked"
+    if [ "${count:-0}" -gt 0 ] && if [ -n "$in_place" ]; then cat "$HOSTS_BUILD.new" > "$HOSTS"
+        else mv -f "$HOSTS_BUILD.new" "$HOSTS_BUILD" && mount --bind "$HOSTS_BUILD" "$HOSTS"; fi; then
+      log "hosts: list replaced, $count domains blocked"
     else log "hosts: ERROR list not replaced"; fi
     rm -f "$HOSTS_BUILD.new" "$HOSTS_BUILD.base"
     return
@@ -296,6 +321,7 @@ answer() {
   service=com.webos.service.$1
   [ -f "/usr/sbin/$1" ] || return
   if [ -f "$ANSWER.$1" ] && kill -0 "$(cat "$ANSWER.$1")" 2>/dev/null; then return; fi
+  pgrep -f "answer.js $service" >/dev/null && return # from an older version
   (
     tries=0
     while [ $tries -lt 20 ]; do
@@ -310,26 +336,45 @@ answer() {
 
 # AirPlay asks LG for a key once per power-on and fails to pair while it waits
 # for the blocked answer. The key is on the TV already. This flag means "asked";
-# as a folder with a file in it, LG's rm cannot take it away.
+# as a folder with something in it, LG's rm cannot take it away.
+#
+# Any app can put something else under this name. That is moved aside whole:
+# deleting what is in a folder of someone else's could be led elsewhere.
 stage_airplay() {
-  [ -L "$MFI_FLAG" ] && return
-  [ -f "$MFI_FLAG" ] && rm -f "$MFI_FLAG"
-  mkdir -p "$MFI_FLAG" && : > "$MFI_FLAG/lg-lockout"
+  if ! only_root_writes "$MFI_FLAG"; then
+    if [ -e "$MFI_FLAG" ] || [ -L "$MFI_FLAG" ]; then
+      aside=$(mktemp -d /tmp/lg-lockout-aside.XXXXXX) && mv -f "$MFI_FLAG" "$aside/"
+      rm -f "$aside/${MFI_FLAG##*/}" 2>/dev/null || rmdir "$aside/${MFI_FLAG##*/}" 2>/dev/null
+      rmdir "$aside" 2>/dev/null
+    fi
+    mkdir -m 755 "$MFI_FLAG" || { log "airplay: ERROR could not set the flag"; return; }
+  fi
+  [ -e "$MFI_FLAG/lg-lockout" ] || mkdir "$MFI_FLAG/lg-lockout"
 }
 
 # LG copies /etc/hosts into an app's jail when it sets the jail up, so a jail
-# from before this boot's list has the old one. A jail's etc belongs to the app,
-# so go in, check where that led, and swap the file rather than write through it.
+# from before this boot's list has the old one. A jail belongs to its app, which
+# can change anything in it at any moment. So go in, check where that led, and
+# never write to a file there: the copy is finished in a folder only root can
+# enter, on the same disk, and then moved over the old one in one step.
 stage_jail_hosts() {
   copied=0
+  only_root_writes "$JAILS" || return
+  ready=$(mktemp -d "$JAILS/.lg-lockout.XXXXXX") || return
+  disk=$(stat -c %d "$ready" 2>/dev/null)
   for etc in "$JAILS"/*/etc; do
     cd -P "$etc" 2>/dev/null && [ "$(pwd -P)" = "$etc" ] || continue
     [ -f hosts ] && [ ! -L hosts ] || continue
     cmp -s "$HOSTS" hosts && continue
-    new=$(mktemp .hosts.XXXXXX) || continue
-    if cat "$HOSTS" > "$new" && chmod 644 "$new" && mv -f "$new" hosts; then copied=$((copied + 1)); else rm -f "$new"; fi
+    # From another disk a move would be a copy.
+    if [ -z "$disk" ] || [ "$(stat -c %d .)" != "$disk" ]; then log "jails: $etc is on another disk, left as it is"; continue; fi
+    cat "$HOSTS" > "$ready/hosts" && chmod 644 "$ready/hosts" || continue
+    # Not into a folder a link leads to. Older BusyBox has no mv -T.
+    if mv -fT "$ready/hosts" hosts 2>/dev/null || ln -fn "$ready/hosts" hosts; then copied=$((copied + 1)); fi
+    rm -f "$ready/hosts"
   done
   cd /
+  rm -rf "$ready"
   log "jails: hosts list copied into $copied"
 }
 
@@ -542,10 +587,12 @@ stage_notice() {
 
 # -------------------------------------------------------------------------
 
+case ${1:-} in stubs) ;; *) private_folder ;; esac
 case ${1:-} in
   notice) stage_notice; exit ;;
   update) stage_update "${2:-}"; exit ;;
   stubs) programs host; exit ;;
+  jails) stage_jail_hosts; exit ;; # for undo.sh
   late)
     stage_airplay
     if [ -e "$LGWS_HOOK" ]; then

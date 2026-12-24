@@ -16,7 +16,6 @@ rm -f /var/lib/webosbrew/init.d/20-lg-lockout && echo "  boot hook: removed"
 for pid in $(pgrep -f '(lg-lockout|lockout.sh) (late|update)') $(pgrep -f 'lg-lockout/answer.js'); do
   [ "$pid" = $$ ] || kill "$pid" 2>/dev/null
 done
-rm -f /tmp/lg-lockout.answer.*
 
 # The mount table names the file each mount comes from. Only a mount of ours
 # that is on top can go; newest first, for the ones in stacks.
@@ -38,20 +37,20 @@ for unit in remotelogger service-logger contentminer nudge livepick rdxd uploadd
   elif command -v initctl >/dev/null; then initctl start "$unit" >/dev/null 2>&1 & fi
 done
 
-case $(top_of /etc/hosts) in
-  */lg-lockout-hosts)
-    umount /etc/hosts 2>/dev/null || umount -l /etc/hosts
-    echo "  hosts: unmounted"
-    # App jails got a copy of the list.
-    for etc in /var/palm/jail/*/etc; do
-      cd -P "$etc" 2>/dev/null && [ "$(pwd -P)" = "$etc" ] || continue
-      [ -f hosts ] && [ ! -L hosts ] && grep -qF '# --- lg-lockout ---' hosts || continue
-      new=$(mktemp .hosts.XXXXXX) || continue
-      cat /etc/hosts > "$new" && chmod 644 "$new" && mv -f "$new" hosts || rm -f "$new"
-    done
-    cd / ;;
-  *) if grep -qF '# --- lg-lockout ---' /etc/hosts; then restart=1; echo "  hosts: another tool's list is on top and has a copy of ours"; fi ;;
-esac
+# After an update without a restart there are two, one on the other.
+unmounted=
+while case $(top_of /etc/hosts) in */lg-lockout-hosts) true ;; *) false ;; esac; do
+  umount /etc/hosts 2>/dev/null || umount -l /etc/hosts || break
+  unmounted=1
+done
+if grep -qF '# --- lg-lockout ---' /etc/hosts; then
+  restart=1; echo "  hosts: another tool's list is on top and has a copy of ours"
+elif [ -n "$unmounted" ]; then
+  echo "  hosts: unmounted"
+  "$DIR/lockout.sh" jails # app jails got a copy of the list
+fi
+rm -rf /run/lg-lockout "$DIR/run"
+rm -f /tmp/lg-lockout-hosts /tmp/lg-lockout.answer.* # version 1 and early 2.0
 
 for tool in iptables ip6tables; do
   command -v $tool >/dev/null || continue
@@ -59,7 +58,10 @@ for tool in iptables ip6tables; do
   $tool -F "$CHAIN" 2>/dev/null && $tool -X "$CHAIN" 2>/dev/null && echo "  $tool: $CHAIN removed"
 done
 
-if [ -e "$MFI_FLAG/lg-lockout" ]; then rm -f "$MFI_FLAG/lg-lockout"; rmdir "$MFI_FLAG" 2>/dev/null; fi
+if [ -d "$MFI_FLAG" ] && [ ! -L "$MFI_FLAG" ]; then
+  rmdir "$MFI_FLAG/lg-lockout" 2>/dev/null || rm -f "$MFI_FLAG/lg-lockout" 2>/dev/null
+  rmdir "$MFI_FLAG" 2>/dev/null
+fi
 
 # Only the settings we switched, back to what they were: the backup can be
 # months old.

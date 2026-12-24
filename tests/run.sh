@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every test in a throwaway container with a made-up TV in it. Needs
 # Docker, Podman or Apple's container, and the network for the images.
-# Usage: tests/run.sh [boot|update]
+# Usage: tests/run.sh [boot|update]. The two can run at the same time.
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit
 for engine in docker podman container; do command -v $engine >/dev/null && break; done
@@ -14,7 +14,7 @@ what=${1:-all}
 if [ "$what" != update ]; then
   # alpine:3.9 has the older BusyBox 1.29.
   for image in alpine:3.16 alpine:3.9; do
-    for scenario in defaults all-on glasshouse lgws bare-tv upgrade; do run $image boot.sh $scenario; done
+    for scenario in defaults all-on glasshouse lgws bare-tv planted early upgrade; do run $image boot.sh $scenario; done
   done
 fi
 [ "$what" = boot ] || run alpine:3.16 update.sh
