@@ -24,10 +24,10 @@ for d in lgsmartad.com lgtvcommon.com common.lgthinq.com ngfts.lge.com \
          hr.nextlgsdp.com eu.nextlgsdp.com an.nextlgsdp.com xk.nextlgsdp.com \
          hr.lgsmartad.com hr.lgappstv.com hr.lgtvsdp.com aic.lgtviot.com \
          hr-ad-lgsmartad-com.aws-prd.net aic-ngfts.lge.com \
-         alphonso.tv lgads.tv; do
+         alphonso.tv lgads.tv hr.rdx2.nextlgsdp.com hr.elastic.lgwebostv.com; do
   r=$(getent hosts "$d" 2>/dev/null | head -1 | awk '{print $1}')
   case "$r" in
-    0.0.0.0|::1) ok "$d -> $r (blocked)" ;;
+    0.0.0.0|::|::1) ok "$d -> $r (blocked)" ;;
     "")          note "$d -> no result (does not resolve upstream)" ;;
     *)           bad "$d -> $r (NOT blocked)" ;;
   esac
@@ -50,7 +50,18 @@ else
 fi
 if "$IPT" -C OUTPUT -j "$CHAIN" 2>/dev/null; then ok "OUTPUT jumps to $CHAIN"; else bad "OUTPUT does not jump to $CHAIN"; fi
 echo
-echo "[4] privacy preferences"
+echo "[4] replaced programs, stand-in answers, clock"
+here=$(dirname "$0")
+for f in $("$here/lockout.sh" stubs); do
+  if [ "$(wc -c < "$f")" -lt 100 ]; then ok "$f replaced"; else bad "$f is LG's program"; fi
+done
+for name in admanager voiceconductor voiceinput; do
+  "$here/lockout.sh" stubs | grep -q "/$name\$" || continue
+  if pgrep -f "answer.js com.webos.service.$name" >/dev/null; then ok "answering for $name"; else bad "nothing answers for $name"; fi
+done
+if [ "$(date +%Y)" -ge 2026 ]; then ok "clock: $(date)"; else bad "clock: $(date)"; fi
+echo
+echo "[5] privacy preferences"
 python3 - "$OPTION_PREFS" <<'PY'
 import json, sys
 try:
@@ -66,7 +77,7 @@ for k in ("usageCare", "dbgLogUpload", "faultLogUpload"):
         print(f"  FAIL  {k} = {json.dumps(d[k])}")
 PY
 echo
-echo "[5] EULA consent flags"
+echo "[6] EULA consent flags"
 python3 - /var/luna/preferences/eula <<'PY'
 import json, sys
 try:
@@ -81,12 +92,12 @@ for k in ("acrAllowed","acrOnAllowed","acrGdprAllowed","acrAdAllowed",
     else: print(f"  FAIL  {k} = {json.dumps(s[k])}")
 PY
 echo
-echo "[6] telemetry processes still running"
+echo "[7] telemetry processes still running"
 for p in sdx rdxd uploadd admanager iot-client trigger_thinq; do
   if pgrep -x "$p" >/dev/null 2>&1; then note "$p running (egress blocked, process not killed)"; fi
 done
 echo
-echo "[7] external connections, by owning process"
+echo "[8] external connections, by owning process"
 echo "      (an AWS endpoint is usually Netflix or Google FCM, not LG telemetry)"
 if [ -x "$(dirname "$0")/sockets.py" ]; then
   python3 "$(dirname "$0")/sockets.py"
@@ -94,7 +105,7 @@ else
   netstat -tn 2>/dev/null | awk '/ESTABLISHED/{print $5}' | grep -v '^127\.' | sort -u | sed 's/^/        /'
 fi
 echo
-echo "[8] LG telemetry daemons: external sockets (expect none)"
+echo "[9] LG telemetry daemons: external sockets (expect none)"
 for p in sdx rdxd uploadd admanager iot-client trigger_thinq; do
   pgrep -x "$p" >/dev/null 2>&1 || continue
   out=$(python3 "$(dirname "$0")/sockets.py" "$p" 1 2>/dev/null | sed 's/^  t+0s  //')

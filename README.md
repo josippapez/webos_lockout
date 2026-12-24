@@ -1,113 +1,135 @@
 # webos_lockout
 
-Blocks LG telemetry egress on a rooted webOS TV. Runs at every boot via the
-Homebrew Channel's `init.d` hook.
+Blocks LG's tracking on a rooted webOS TV: ads, usage reports, content
+recognition and suggestions. It runs at every start through the Homebrew
+Channel and changes nothing in LG's firmware, so `undo` and a restart bring
+everything back.
 
-Built and verified against: **OLED77C51LA**, Rockhopper 10.3.1-3006, kernel
-`5.4.268-329.ptl4tv.5` aarch64.
+**Tested on one TV:** OLED77C51LA (C5), webOS 10.3.1, kernel 5.4 aarch64. No
+other webOS version has been tried. Tools that differ between versions
+(`node`, `iptables-restore`, `systemctl`, `ls-control`, `curl`) are optional:
+what needs a missing one is skipped. If you run it on another TV, please say in
+an issue how `./deploy.sh verify` went.
 
-## Usage
+## Install
+
+You need a rooted TV with the Homebrew Channel, and SSH to it with a key.
 
 ```sh
-ssh-add --apple-use-keychain ~/.ssh/tv-rooted-c5   # once per session
-./deploy.sh install    # copy to TV + register boot hook
-./deploy.sh apply      # activate now without rebooting
-./deploy.sh verify      # report state of every control
-./deploy.sh status     # what's installed
-./deploy.sh logs       # tail the on-TV log
-./deploy.sh undo       # revert everything
+export TV_HOST=root@192.168.1.20   # your TV; or a name from ~/.ssh/config
+./deploy.sh install    # copy to the TV and run at every start
+./deploy.sh apply      # turn on now, without a restart
+./deploy.sh verify     # check every part
+./deploy.sh status     # what is installed
+./deploy.sh logs       # end of the log on the TV
+./deploy.sh undo       # take everything back
 ```
 
-Target TV comes from the `c5` alias in `~/.ssh/config`. Override with
-`TV_HOST=other ./deploy.sh …`.
+Without `TV_HOST` it uses the name `c5` from `~/.ssh/config`. If your key has a
+password, run `ssh-add <key>` first.
+
+## Update
+
+Run `git pull`, then `./deploy.sh install` and `./deploy.sh apply`.
+
+Lists you changed on the TV keep your changes, and `settings.conf` is never
+touched. The TV never installs a new version of the script by itself: the
+message after a start says when there is one.
+
+## Settings
+
+In `/var/lib/webosbrew/lg-lockout/settings.conf` on the TV. Restart after a
+change.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `show_message` | on | A message a minute after each start: blocking is on, or what is missing |
+| `check_weekly` | on | Looks once a week for new addresses and a new version |
+| `block_ad_programs` | off | Replaces LG's ad programs. LG's own Home may not start without them |
+| `block_voice` | off | Replaces LG's voice services: the microphone button stops working. Also deletes voice and content recognition files left on the TV |
+| `block_lg_content` | off | Blocks the LG Content Store, LG Channels, Gallery+ and recommendations |
+| `block_tv_updates` | off | Blocks LG's software updates |
 
 ## What it does
 
-| Stage | Mechanism |
-|---|---|
-| Hosts blocklist | Bind-mounts a modified `/etc/hosts` sending 3749 LG telemetry names to `0.0.0.0` / `::1` |
-| Hardcoded IPs | `iptables` chain `LG_LOCKOUT` drops `156.147.69.32` and `54.186.247.229`, which bypass DNS |
-| Usage data | Sets `usageCare`, `dbgLogUpload`, `faultLogUpload` to `false` in `/var/luna/preferences/option` |
-| Daemons | Bind-mounts a no-op over `remotelogger`, `service-logger`, `contentminer`, `nudge`, `acr2` (viewing tracking) and `sportsalarm`, then stops them. `admanager`/`adoverlay-service` stay, because LG's Home needs them |
+- **Addresses.** Puts its own `/etc/hosts` over the TV's, with about 4000 LG
+  tracking names that then lead nowhere. The TV asks this file before DNS.
+- **Fixed IPs.** Drops traffic to two LG servers that are used without DNS
+  (`ips.txt`), in an `iptables` chain called `LG_LOCKOUT`.
+- **Programs.** Replaces `remotelogger`, `service-logger`, `contentminer`,
+  `nudge`, `acr2` and `sportsalarm` with one that does nothing.
+- **LG's usage reports.** Turns off `usageCare`, `dbgLogUpload` and
+  `faultLogUpload`.
+- **Clock.** Some TVs start in 2023 and get the time from an LG server that is
+  blocked here. If the year is still wrong, the time comes from `pool.ntp.org`.
+- **AirPlay.** Pairing no longer waits for a blocked LG server.
 
-The hosts layer works because this firmware's `/etc/nsswitch.conf` reads
-`hosts:files mdns myhostname mdns4_minimal [NOTFOUND=return] dns`, so
-`getaddrinfo` consults the hosts file before DNS. Confirmed by observing
-`lgsmartad.com` resolve to `::1` instead of `165.244.150.53` under the mount.
+The first two are in place before the next start-up program runs. The rest
+follows in the background, so it does not slow the start.
 
-## What was already handled, and is only verified here
+### The weekly check
 
-- ACR is fully denied in `/var/luna/preferences/eula` (`acrAllowed`,
-  `acrOnAllowed`, `acrGdprAllowed`, `acrAdAllowed` all `false`), as are
-  `thirdPartySharingAllowed`, `customAdAllowed`, `marketingOnAllowed`,
-  `voiceAllowed`, `voice2Allowed`, `remoteDiagAllowed`.
-- Homebrew's `startup.sh:113-119` already bind-mounts read-only stubs over
-  `/tmp/rdxd`, `/tmp/uploadd`, `/var/spool/rdxd` and
-  `/var/spool/uploadd/{pending,uploaded}`, killing the offline-spool-then-upload
-  path. `verify.sh` checks these rather than re-doing them.
+New addresses come from the latest release of
+[Life's Good Without Spying](https://github.com/lewisdoesstuff/lifesgoodwithoutspying)
+(LGWS), whose lists change more often than the ones here. This repo's own come with `./deploy.sh install`, so the TV
+never overwrites a list you edited. Only the kinds of addresses your settings
+block are taken, never ThinQ ones or those of streaming apps, Apple, Google or
+GitHub, and an update that looks wrong is refused. They count from the next
+start and are in `domains-lgws.txt`. The TV asks GitHub only for these lists and
+for this repo's `VERSION` file.
 
-## Deliberate omissions
+## Next to other tools
 
-- **OTA update hosts stay reachable.** `su.lge.com`, `su-ssl.lge.com`,
-  `snu.lge.com`, `nsu.lge.com` are not blocked, so firmware updates can be
-  reviewed and applied by choice. Homebrew's own
-  `/var/luna/preferences/webosbrew_block_updates` flag covers them if wanted.
-- **Voice keys in `option` are not touched.** `inputDevicesSupportStatus.voice`
-  is a remote-hardware capability flag, not a consent toggle. Voice consent is
-  `voiceAllowed`/`voice2Allowed` in the EULA file, already `false`, and
-  `lgsmartweb.com` is blocked.
+- **Glasshouse** puts its own list on top and copies this one into it. Both
+  work.
+- **LGWS** keeps charge of the ad and voice programs when it is installed, so
+  `block_ad_programs` and `block_voice` do nothing then.
+- After `undo` with either of them, restart the TV: they still have a copy of
+  this list until then.
 
-## Known limits
+## Good to know
 
-- **No IPv6 filtering.** This kernel ships no `ip6_tables` module, so
-  `ip6tables` cannot initialise a filter table. Both hardcoded LG endpoints are
-  IPv4, so nothing is lost today, but an IPv6-only endpoint could not be dropped.
-- **Hosts files cannot wildcard**, which matters more than it sounds. `sdx`
-  stores the bare domain in
-  `/mnt/lg/cmn_data/sdp/sdx/server_addr_version.conf` and prepends the TV's
-  region code at runtime, so a Croatian set reaches `hr.nextlgsdp.com` even
-  with `nextlgsdp.com` blocked. `prefixes.txt` therefore enumerates the prefix
-  space (249 ISO 3166-1 alpha-2 codes from `/usr/share/zoneinfo/iso3166.tab`,
-  plus the regional and lab prefixes seen on-device) and `lockout.sh` expands it
-  against every base in `wildcard-bases.txt`. A new LG *base* domain still needs
-  adding by hand.
-- **AWS IoT MQTT is not blocked.** Push uses per-device certificates against
-  device-specific `*.amazonaws.com` endpoints. Blocking those needs router-level
-  rules against AWS ranges, which would break unrelated services. Note that most
-  AWS connections a webOS TV holds are *not* LG: mapping sockets to owning
-  processes via `/proc` showed them belonging to the `netflix` app, `WebAppMgr`
-  and `com.webos.chrom` (Google FCM on port 5228). Check ownership before
-  assuming a connection is telemetry.
-- **Telemetry processes keep running.** `sdx`, `rdxd`, `uploadd`, `admanager`,
-  `iot-client` and `trigger_thinq` are not killed, only denied egress and
-  writable spool space.
-- **A factory reset wipes all of this.** Only router-level blocking survives one.
-- **Prefs are edited on disk, not through `luna-send`,** which returns nothing
-  over SSH (no `/run/luna-service2` socket in a non-login shell). This was
-  tested rather than assumed: `usageCare` was set back to `true`, the hosts
-  mount and iptables chain were removed, and after a reboot all three came back.
-  `usageCare` still read `false` at 677s uptime, so `settingsservice` does not
-  rewrite it during a session.
+- **Updates from LG stay possible** by default: `su.lge.com`, `su-ssl.lge.com`,
+  `snu.lge.com` and `nsu.lge.com` are not blocked.
+- **ThinQ app.** Many `lgthinq.com` and `lgtviot.com` names have been blocked
+  since the first version, so parts of the ThinQ app may not work with the TV.
+- **LG's own Home** has not been tried with the 268 names that version 2.0 adds
+  (`domains-extra.txt`). If something there stays empty, please open an issue.
+- **A factory reset removes all of this.** Only blocking in the router survives
+  one.
+- **No IPv6 filter** on the C5's kernel. Both fixed IPs are IPv4.
+- **A hosts file has no wildcards.** The TV puts its region in front of LG's
+  names (`hr.nextlgsdp.com`), so `prefixes.txt` lists the regions and
+  `lockout.sh` combines them with `wildcard-bases.txt` and `patterns.txt`. A new
+  LG base domain has to be added.
+- **Push messages over AWS are not blocked.** They use `*.amazonaws.com`
+  addresses that other apps need too. Most AWS connections on a TV are not LG's:
+  `verify` shows which program holds each.
+- **Some LG programs keep running** (`sdx`, `rdxd`, `iot-client` and others).
+  They just cannot reach LG.
 
-## Layout
+## Files
 
 ```
-deploy.sh            macOS-side installer/runner
-scan-prefixes.sh     re-scan the region prefix space for new endpoints
-domains.txt          explicit hostnames (192 entries)
-wildcard-bases.txt   base domains whose every subdomain must be blocked (7)
-prefixes.txt         region/infra prefixes expanded against bases (269)
-patterns.txt         hostname templates where {p} is the region prefix (6)
-ips.txt              DNS-bypassing IPs to drop
-tv/lockout.sh        the boot script, installed as init.d/20-lg-lockout
-tv/verify.sh         read-only state report
-tv/sockets.py        maps external connections to owning processes
-tv/undo.sh           reverts everything
+deploy.sh            installs and controls it from your computer
+scan-prefixes.sh     looks for new LG regions
+settings.conf        the settings, copied to the TV once
+domains.txt          names to block
+domains-extra.txt    more names, from LGWS
+domains-content.txt  names for block_lg_content, from LGWS
+domains-updates.txt  names for block_tv_updates, from LGWS
+wildcard-bases.txt   base domains, combined with every region
+prefixes.txt         the regions
+patterns.txt         names with the region in the middle, as {p}
+ips.txt              fixed IPs to drop
+tv/lockout.sh        runs at every start, as init.d/20-lg-lockout
+tv/answer.js         answers for replaced services, so nothing waits for them
+tv/clock.js          asks pool.ntp.org for the time
+tv/verify.sh         checks every part, changes nothing
+tv/sockets.py        shows which program holds which connection
+tv/undo.sh           takes everything back
+tests/run.sh         tests, in a container with a made-up TV
 ```
-
-`run-parts` runs `init.d` in lexical order and skips filenames containing dots,
-hence the extensionless `20-lg-lockout`, which sorts before the existing
-`restore_dts25` audio hook.
 
 ## Coverage audit
 
@@ -151,10 +173,14 @@ HaGeZi's own list-verification canary, not an LG endpoint, so it is left out.
 
 **Result:** all six LG telemetry daemons (`sdx`, `rdxd`, `uploadd`,
 `admanager`, `iot-client`, `trigger_thinq`) hold zero external sockets.
-`verify.sh` section 8 asserts this on every run.
+`verify.sh` section 9 asserts this on every run.
 
 ## Sources
 
+- [Life's Good Without Spying](https://github.com/lewisdoesstuff/lifesgoodwithoutspying),
+  MIT, Copyright (c) 2026 Lewis Wood: the lists in `domains-extra.txt`,
+  `domains-content.txt` and `domains-updates.txt`, and how services are
+  replaced, answered for and kept out of app jails, and the AirPlay fix
 - [LG TV Block Mini-How-to, Level1Techs](https://forum.level1techs.com/t/lg-tv-block-mini-how-to/255178)
 - [webosbrew/webos-homebrew-channel](https://github.com/webosbrew/webos-homebrew-channel)
 - [hugobatista/lg-tv-ad-block](https://github.com/hugobatista/lg-tv-ad-block)

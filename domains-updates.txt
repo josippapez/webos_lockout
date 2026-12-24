@@ -1,0 +1,22 @@
+# From the lists of Life's Good Without Spying 0.12.5
+# (github.com/lewisdoesstuff/lifesgoodwithoutspying, MIT, Copyright (c) 2026
+# Lewis Wood): the names the other lists here do not already produce.
+# Used with block_tv_updates=on: the TV finds no new LG software.
+
+# --- update servers ---
+aic-gfts.tv.wiselg.com
+aic-ngfts.nextlgsdp.com
+aic-ngfts.tv.wiselg.com
+eic-gfts.tv.wiselg.com
+eic-ngfts.nextlgsdp.com
+gfts.lge.com
+kic-gfts.tv.wiselg.com
+kic-ngfts.nextlgsdp.com
+kic-ngfts.tv.wiselg.com
+ngfts.tv.wiselg.com
+nsu.lge.com
+snu-dev.lge.com
+snu.lge.com
+su-dev.lge.com
+su-ssl.lge.com
+su.lge.com
