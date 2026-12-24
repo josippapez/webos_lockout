@@ -173,6 +173,7 @@ planted)
   for n in admanager admanager.err; do mv /tmp/lg-lockout-answer.$n /tmp/lg-lockout.answer.$n; done
   echo safe > /tmp/victim.flag; mkdir /tmp/mfi_key_requested; ln -s /tmp/victim.flag /tmp/mfi_key_requested/lg-lockout
   chown -Rh app /tmp/mfi_key_requested /var/palm/jail/one /var/palm/jail/two
+  mkdir /tmp/appdir; echo mine > /tmp/appdir/voice.wav; chown -R app /tmp/appdir; echo x > /tmp/voice.wav
   lose_races
   start; start
   check "no link in /tmp was followed" '[ "$(cat /tmp/victim.hosts* /tmp/victim.answer* | sort -u)" = safe ]'
@@ -180,10 +181,13 @@ planted)
   check "the app's AirPlay folder made way for ours" '[ "$(cat /tmp/victim.flag)" = safe ] && [ "$(stat -c %a%u /tmp/mfi_key_requested)" = 7550 ] && [ -d /tmp/mfi_key_requested/lg-lockout ]'
   check "  which rm cannot take away" '! rm -f /tmp/mfi_key_requested 2>/dev/null && ! rmdir /tmp/mfi_key_requested 2>/dev/null'
   check "jails got the list, not through a link" '[ "$(cat /tmp/victim.jail)" = safe ] && cmp -s /etc/hosts /var/palm/jail/one/etc/hosts && [ ! -L /var/palm/jail/one/etc/hosts ] && [ "$(stat -c %a%u /var/palm/jail/one/etc/hosts)" = 6440 ]'
+  check "voice files go, but not from an app's folder" '[ ! -e /tmp/voice.wav ] && [ -e /tmp/appdir/voice.wav ]'
   check "no work folder left" '! ls -d /var/palm/jail/.lg* /var/palm/jail/*/etc/.hosts* 2>/dev/null'
   rm -r /tmp/mfi_key_requested; mkdir /tmp/other; ln -s /tmp/other /tmp/mfi_key_requested; chown -h app /tmp/mfi_key_requested; start
   check "an AirPlay flag that is a link makes way too" '[ -d /tmp/mfi_key_requested/lg-lockout ] && [ ! -L /tmp/mfi_key_requested ] && [ "$(ls /tmp/other)" = "" ]'
+  mkdir -p /run/lg-lockout; echo safe > /run/lg-lockout/other
   sh $D/undo.sh > /tmp/undo; undone
+  check "undo deletes only its own files" '[ "$(ls /run/lg-lockout)" = other ]'
   check "undo followed no link either" '[ "$(cat /tmp/victim.* | sort -u)" = safe ]'
   ;;
 early)

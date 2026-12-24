@@ -378,9 +378,10 @@ stage_jail_hosts() {
   log "jails: hosts list copied into $copied"
 }
 
-# Recordings and results of voice and content recognition left on the TV.
+# Recordings and results of voice and content recognition left on the TV. Not in
+# an app's own folders: the app could swap one for a link while we delete.
 stage_purge() {
-  found=$(find /var/log /tmp /var/run -maxdepth 3 -type f \
+  found=$(find /var/log /tmp /var/run -maxdepth 3 -type d ! -user root -prune -o -type f \
     ! -name 'lg-lockout*' ! -name 'lifesgoodwithoutspying*' \
     \( -iname '*acr*' -o -iname '*voice*' -o -iname '*alphonso*' -o -iname '*stt*' \) \
     -print -exec rm -f {} \; 2>/dev/null)

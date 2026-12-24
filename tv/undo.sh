@@ -49,7 +49,10 @@ elif [ -n "$unmounted" ]; then
   echo "  hosts: unmounted"
   "$DIR/lockout.sh" jails # app jails got a copy of the list
 fi
-rm -rf /run/lg-lockout "$DIR/run"
+# Only our own names, so a planted folder or link cannot cost anyone a file.
+for run in /run/lg-lockout "$DIR/run"; do
+  if [ -d "$run" ] && [ ! -L "$run" ]; then rm -f "$run"/lg-lockout-hosts* "$run"/lg-lockout.answer.* 2>/dev/null; rmdir "$run" 2>/dev/null; fi
+done
 rm -f /tmp/lg-lockout-hosts /tmp/lg-lockout.answer.* # version 1 and early 2.0
 
 for tool in iptables ip6tables; do
